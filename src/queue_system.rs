@@ -19,6 +19,15 @@ use std::process::Command;
 use std::thread::available_parallelism;
 use tokio::process::Command as AsyncCommand;
 
+/// Which environment variables to propagate to the IBM LSF job
+fn bsub_propagated_env_vars() -> String {
+    std::env::vars()
+        .map(|(key, _)| key)
+        .filter(|key| key == "RUST_LOG" || key.starts_with("RUNKARSK_"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 #[derive(Debug, Copy, Clone, ValueEnum, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum QueueSystemKind {
@@ -218,6 +227,12 @@ impl QueueSystem {
                     QueueSystemKind::Lsf => {
                         c.arg("-n")
                             .arg(self.num_tasks().to_string())
+                            .arg("-env")
+                            .arg(bsub_propagated_env_vars())
+                            .arg("-o")
+                            .arg("bsub_stdout")
+                            .arg("-e")
+                            .arg("bsub_stderr")
                             .arg("-R")
                             .arg(format!("span[ptile={num_tasks_per_machine}]"));
                     }

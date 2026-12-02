@@ -19,4 +19,4 @@ pub fn runner_path() -> PathBuf {
 
 /// Environment variable for "machinefile"/"hostfile" - a list of hosts with one
 /// line per hostname
-pub const MACHINEFILES: [&str; 2] = ["LSB_MCPU_HOSTS", "PBS_NODEFILE"];
+pub const MACHINEFILES: [&str; 2] = ["LSB_DJOB_HOSTFILE", "PBS_NODEFILE"];

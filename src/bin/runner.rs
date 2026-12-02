@@ -46,6 +46,7 @@ fn build_command(args: &Args) -> Command {
     }
 
     if let Some(machinefile) = config::MACHINEFILES.iter().find_map(std::env::var_os) {
+        tracing::info!("machinefile: {machinefile:#?}");
         command.arg("-machinefile").arg(machinefile);
     } else {
         command.arg("-np").arg(args.num_tasks.to_string());
