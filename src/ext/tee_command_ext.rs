@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs::File,
     io::{Read, Write},
     os::fd::AsFd,
@@ -10,6 +11,8 @@ use nix::{
     libc::PIPE_BUF,
     sys::epoll::{Epoll, EpollCreateFlags, EpollEvent, EpollFlags},
 };
+
+use crate::ext::LogErrExt as _;
 
 enum ChildStream {
     Stdout(ChildStdout),
@@ -96,7 +99,9 @@ impl<'a> StreamTee<'a> {
             Ok(0) => {
                 /* 0 bytes read => EOF */
                 self.closed = true;
-                let _ = self.epoll.delete(self.in_stream.as_fd());
+                self.epoll
+                    .delete(self.in_stream.as_fd())
+                    .log_err_and_ignore();
             }
             Ok(count) => {
                 self.in_stream.write_all(&buffer[..count]).unwrap();
@@ -111,9 +116,11 @@ impl<'a> StreamTee<'a> {
     }
 
     fn close(&mut self) {
-        let _ = self.epoll.delete(self.in_stream.as_fd());
-        let _ = self.in_stream.flush();
-        let _ = self.out_file.flush();
+        self.epoll
+            .delete(self.in_stream.as_fd())
+            .log_err_and_ignore();
+        self.in_stream.flush().log_err_and_ignore();
+        self.out_file.flush().log_err_and_ignore();
         self.closed = true;
     }
 }
@@ -133,18 +140,35 @@ impl TeeCommandExt for Command {
         stderr_path: impl AsRef<Path>,
     ) -> std::io::Result<ExitStatus> {
         let mut child = self.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-        let stdout = child.stdout.take().unwrap();
-        let stderr = child.stderr.take().unwrap();
-
         let epoll = Epoll::new(EpollCreateFlags::empty()).map_err(nix_error)?;
-        let mut stdout_tee =
-            StreamTee::register(&epoll, ChildStream::from_stdout(stdout), stdout_path);
-        let mut stderr_tee =
-            StreamTee::register(&epoll, ChildStream::from_stderr(stderr), stderr_path);
+
+        let mut streams: HashMap<u64, StreamTee> = HashMap::new();
+        let add_stream = |streams: &mut HashMap<_, _>, stream: ChildStream, path: &Path| {
+            let _ = streams.insert(stream.id(), StreamTee::register(&epoll, stream, path));
+        };
+
+        if let Some(stream) = child.stdout.take() {
+            add_stream(
+                &mut streams,
+                ChildStream::from_stdout(stream),
+                stdout_path.as_ref(),
+            );
+        } else {
+            tracing::error!("Child's stdout is not available");
+        }
+        if let Some(stream) = child.stderr.take() {
+            add_stream(
+                &mut streams,
+                ChildStream::from_stderr(stream),
+                stderr_path.as_ref(),
+            );
+        } else {
+            tracing::error!("Child's stderr is not available");
+        }
 
         let mut events = [EpollEvent::empty(); 2];
 
-        while stdout_tee.closed() || stderr_tee.closed() {
+        while !streams.iter().any(|(_, s)| s.closed()) {
             let count = match epoll.wait(&mut events, None::<u16>) {
                 Ok(count) => count,
                 Err(nix::errno::Errno::EINTR) => continue,
@@ -156,20 +180,15 @@ impl TeeCommandExt for Command {
             };
 
             for event in &events[..count] {
-                match event.data() {
-                    0 => {
-                        stdout_tee.process();
-                    }
-                    1 => {
-                        stderr_tee.process();
-                    }
-                    _ => unreachable!(),
+                if let Some(s) = streams.get_mut(&event.data()) {
+                    s.process();
                 }
             }
         }
 
-        stdout_tee.close();
-        stderr_tee.close();
+        for (_, mut s) in streams.drain() {
+            s.close();
+        }
         child.wait()
     }
 }
