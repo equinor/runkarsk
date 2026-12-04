@@ -206,10 +206,6 @@ fn to_json<T: Serialize>(data: &T) -> String {
     serde_json::to_string(data).unwrap_or_else(|_| "<fail>".to_string())
 }
 
-pub fn log_tokio_command(command: &tokio::process::Command) {
-    log_command(command.as_std());
-}
-
 pub fn log_program_environment() {
     let program = std::env::current_exe().unwrap_or_else(|_| "<unknown>".into());
     let args = std::env::args().collect::<Vec<_>>();
@@ -223,20 +219,10 @@ pub fn log_program_environment() {
     );
 }
 
-pub fn run_main<F, R>(service_name: &str, f: F) -> R::Output
+pub fn run_main<F, R>(service_name: &str, f: F) -> R
 where
     F: FnOnce() -> R,
-    R: std::future::Future,
 {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("failed to create Tokio runtime");
-
-    let _telemetry = {
-        let _entered = runtime.enter();
-        Telemetry::init(service_name)
-    };
-
-    runtime.block_on(async move { f().await })
+    let _telemetry = Telemetry::init(service_name);
+    f()
 }

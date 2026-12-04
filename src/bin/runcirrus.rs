@@ -10,7 +10,7 @@ use std::env;
 use tracing::instrument;
 
 #[instrument(skip(args), fields(param.args = %serde_json::to_string(&args).unwrap_or_else(|_| "<failed to serialize>".to_string())))]
-async fn start(args: CommonArgs) {
+fn start(args: CommonArgs) {
     let spec = match Spec::new("cirrus", args.input.unwrap(), args.version) {
         Ok(spec) => spec,
         Err(err) => {
@@ -44,12 +44,12 @@ async fn start(args: CommonArgs) {
         .arg("-cirrusin")
         .arg(spec.get_input());
 
-    qs.exec(command).await.unwrap();
+    qs.exec(command).unwrap();
 }
 
 fn main() {
-    telemetry::run_main(env!("CARGO_BIN_NAME"), async || {
+    telemetry::run_main(env!("CARGO_BIN_NAME"), || {
         let args = common_args::parse(env!("CARGO_BIN_NAME"));
-        start(args).await;
+        start(args);
     });
 }

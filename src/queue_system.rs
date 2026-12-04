@@ -7,17 +7,17 @@ use crate::config;
 
 use crate::config::MACHINEFILES;
 use crate::queue_args::QueueArgs;
+use crate::util::CommandTracing;
 use clap::ValueEnum;
 use serde::Serialize;
 use std::env::var_os;
-use std::error::Error;
 use std::fmt;
 use std::num::NonZero;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::Command;
+use std::str;
 use std::thread::available_parallelism;
-use tokio::process::Command as AsyncCommand;
 
 /// Which environment variables to propagate to the IBM LSF job
 fn bsub_propagated_env_vars() -> String {
@@ -164,9 +164,9 @@ impl QueueSystem {
         }
     }
 
-    pub fn prepare_exec(&self, command: Command) -> AsyncCommand {
+    pub fn prepare_exec(&self, command: Command) -> Command {
         match self {
-            QueueSystem::Local { .. } => AsyncCommand::from(command),
+            QueueSystem::Local { .. } => command,
 
             QueueSystem::Cluster {
                 kind,
@@ -174,12 +174,15 @@ impl QueueSystem {
                 num_machines,
                 num_tasks_per_machine,
             } => {
-                let mut c = AsyncCommand::new(kind.program_name());
+                let mut c = Command::new(kind.program_name());
 
                 match kind {
                     QueueSystemKind::Lsf => {
                         c.arg("-n")
                             .arg(self.num_tasks().to_string())
+                            .args(["-o", "bsub_stdout", "-e", "bsub_stderr"])
+                            .arg("-env")
+                            .arg(bsub_propagated_env_vars())
                             .arg("-R")
                             .arg(format!("span[ptile={num_tasks_per_machine}]"));
                     }
@@ -205,58 +208,12 @@ impl QueueSystem {
     }
 
     #[instrument(skip_all, fields(param.self = ?self, param.command = ?command, otel.kind = "client"))]
-    pub async fn exec(&self, command: Command) -> Result<(), Box<dyn Error>> {
-        match self {
-            QueueSystem::Local { .. } => {
-                let mut command = AsyncCommand::from(command);
+    pub fn exec(&self, command: Command) -> anyhow::Result<()> {
+        let mut command = self.prepare_exec(command);
 
-                let mut child = command.spawn()?;
-                child.wait().await?;
-                Ok(())
-            }
-
-            QueueSystem::Cluster {
-                kind,
-                queue,
-                num_machines,
-                num_tasks_per_machine,
-            } => {
-                let mut c = AsyncCommand::new(kind.program_name());
-
-                match kind {
-                    QueueSystemKind::Lsf => {
-                        c.arg("-n")
-                            .arg(self.num_tasks().to_string())
-                            .arg("-env")
-                            .arg(bsub_propagated_env_vars())
-                            .arg("-o")
-                            .arg("bsub_stdout")
-                            .arg("-e")
-                            .arg("bsub_stderr")
-                            .arg("-R")
-                            .arg(format!("span[ptile={num_tasks_per_machine}]"));
-                    }
-                    QueueSystemKind::Pbs => {
-                        c.arg("-l")
-                               .arg(format!("select={num_machines}:ncpus={num_tasks_per_machine}:mpiproc={num_tasks_per_machine}"))
-                               .arg("-l").arg("place=scatter");
-                    }
-                }
-
-                // LSF and PBS use the same argument for queue
-                if let Some(queue) = queue {
-                    c.arg("-q").arg(queue);
-                };
-
-                c.arg("--")
-                    .arg(command.get_program())
-                    .args(command.get_args());
-
-                let mut child = c.spawn()?;
-                child.wait().await?;
-                Ok(())
-            }
-        }
+        let mut child = command.tracing().spawn()?;
+        child.wait()?;
+        Ok(())
     }
 
     pub fn command(&self) -> Command {
@@ -297,7 +254,6 @@ mod tests {
     ) -> Result<Vec<String>, String> {
         let qs = QueueSystem::from_args_private(&parse_args(args).unwrap(), kinds, in_cluster_job)?;
         let command = qs.prepare_exec(qs.command());
-        let command = command.as_std();
 
         Ok(std::iter::once(command.get_program())
             .chain(command.get_args())
