@@ -6,26 +6,34 @@ use tracing::instrument;
 use crate::config;
 
 use crate::config::MACHINEFILES;
+use crate::ext::TraceCommandExt;
 use crate::queue_args::QueueArgs;
-use crate::util::CommandTracing;
 use clap::ValueEnum;
 use serde::Serialize;
 use std::env::var_os;
 use std::fmt;
+use std::io;
 use std::num::NonZero;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::Command;
+use std::process::ExitStatus;
 use std::str;
 use std::thread::available_parallelism;
 
 /// Which environment variables to propagate to the IBM LSF job
-fn bsub_propagated_env_vars() -> String {
-    std::env::vars()
+fn bsub_propagated_env_vars() -> Vec<String> {
+    let vars = std::env::vars()
         .map(|(key, _)| key)
         .filter(|key| key == "RUST_LOG" || key.starts_with("RUNKARSK_"))
         .collect::<Vec<_>>()
-        .join(",")
+        .join(",");
+
+    if vars.is_empty() {
+        vec![]
+    } else {
+        vec!["-env".to_string(), vars]
+    }
 }
 
 #[derive(Debug, Copy, Clone, ValueEnum, Serialize, Eq, PartialEq)]
@@ -181,8 +189,7 @@ impl QueueSystem {
                         c.arg("-n")
                             .arg(self.num_tasks().to_string())
                             .args(["-o", "bsub_stdout", "-e", "bsub_stderr"])
-                            .arg("-env")
-                            .arg(bsub_propagated_env_vars())
+                            .args(bsub_propagated_env_vars())
                             .arg("-R")
                             .arg(format!("span[ptile={num_tasks_per_machine}]"));
                     }
@@ -208,12 +215,9 @@ impl QueueSystem {
     }
 
     #[instrument(skip_all, fields(param.self = ?self, param.command = ?command, otel.kind = "client"))]
-    pub fn exec(&self, command: Command) -> anyhow::Result<()> {
+    pub fn exec(&self, command: Command) -> io::Result<ExitStatus> {
         let mut command = self.prepare_exec(command);
-
-        let mut child = command.tracing().spawn()?;
-        child.wait()?;
-        Ok(())
+        command.trace_status()
     }
 
     pub fn command(&self) -> Command {

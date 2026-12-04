@@ -4,7 +4,6 @@ use runkarsk::common_args::CommonArgs;
 
 use runkarsk::queue_system::QueueSystem;
 use runkarsk::spec::Spec;
-use runkarsk::util::CommandTracing;
 use runkarsk::{common_args, telemetry};
 use std::env;
 use tracing::instrument;
@@ -37,9 +36,6 @@ fn start(args: CommonArgs) {
         .arg(spec.get_case_name())
         .arg("-M")
         .arg(mpirun_path)
-        .tracing();
-
-    command
         .arg(spec.get_bin("cirrus"))
         .arg("-cirrusin")
         .arg(spec.get_input());

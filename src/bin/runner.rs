@@ -1,5 +1,4 @@
-use runkarsk::ext::TeeCommandExt;
-use runkarsk::telemetry::log_command;
+use runkarsk::ext::TraceCommandExt as _;
 use runkarsk::util::have_linux_module;
 use runkarsk::{config, telemetry};
 use serde::Serialize;
@@ -61,12 +60,11 @@ fn build_command(args: &Args) -> Command {
 fn start(args: Args) -> ExitStatus {
     let args = Args::parse();
     let mut command = build_command(&args);
-    log_command(&command);
 
     let _ = std::fs::create_dir_all(&args.output_directory);
 
     command
-        .tee(
+        .trace_tee(
             args.output_directory.join(format!("{}.LOG", args.case)),
             args.output_directory.join(format!("{}.ERR", args.case)),
         )

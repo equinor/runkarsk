@@ -1,8 +1,12 @@
 use anyhow::{Result, anyhow};
+use opentelemetry::propagation::TextMapPropagator as _;
 use opentelemetry::trace::TracerProvider as _;
+use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::{Resource, trace::SdkTracerProvider};
 use serde::Serialize;
 use std::collections::HashMap;
+use tracing::Span;
+use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 use tracing_subscriber::{EnvFilter, Layer};
@@ -206,7 +210,7 @@ fn to_json<T: Serialize>(data: &T) -> String {
     serde_json::to_string(data).unwrap_or_else(|_| "<fail>".to_string())
 }
 
-pub fn log_program_environment() {
+fn log_program_environment() {
     let program = std::env::current_exe().unwrap_or_else(|_| "<unknown>".into());
     let args = std::env::args().collect::<Vec<_>>();
     let envs = std::env::vars().collect::<HashMap<_, _>>();
@@ -219,10 +223,35 @@ pub fn log_program_environment() {
     );
 }
 
+fn set_parent_from_env(span: &Span) {
+    let keys = ["traceparent", "tracestate"];
+
+    let carrier: HashMap<_, _> = keys
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
+        .collect();
+
+    let parent = TraceContextPropagator::new().extract(&carrier);
+    if !carrier.is_empty() {
+        let _ = span.set_parent(parent);
+    }
+
+    unsafe {
+        for key in keys {
+            std::env::remove_var(key);
+        }
+    }
+}
+
 pub fn run_main<F, R>(service_name: &str, f: F) -> R
 where
     F: FnOnce() -> R,
 {
     let _telemetry = Telemetry::init(service_name);
+    let span = tracing::info_span!("main");
+    set_parent_from_env(&span);
+    let _entered = span.enter();
+    log_program_environment();
+
     f()
 }
