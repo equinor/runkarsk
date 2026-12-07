@@ -1,17 +1,16 @@
-use runkarsk::telemetry::log_tokio_command;
+use runkarsk::ext::TraceCommandExt as _;
 use runkarsk::util::have_linux_module;
 use runkarsk::{config, telemetry};
 use serde::Serialize;
 use tracing::instrument;
 
 use std::num::NonZero;
+use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 
 use clap::Parser;
-use tokio::fs::File;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::process::Command;
+use std::process::Command;
 
 #[derive(Parser, Debug, Serialize)]
 struct Args {
@@ -46,6 +45,8 @@ fn build_command(args: &Args) -> Command {
     }
 
     if let Some(machinefile) = config::MACHINEFILES.iter().find_map(std::env::var_os) {
+        let text = std::fs::read_to_string(&machinefile);
+        tracing::info!(path = ?machinefile, "machinefile: {text:#?}");
         command.arg("-machinefile").arg(machinefile);
     } else {
         command.arg("-np").arg(args.num_tasks.to_string());
@@ -56,63 +57,35 @@ fn build_command(args: &Args) -> Command {
     command
 }
 
-async fn tee<R, W1, W2>(mut r: R, mut w1: W1, mut w2: W2)
-where
-    R: AsyncRead + Unpin,
-    W1: AsyncWrite + Unpin,
-    W2: AsyncWrite + Unpin,
-{
-    let mut buf = [0u8; 8192];
-
-    loop {
-        let nbytes = match r.read(&mut buf).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
-
-        // We ignore errors when writing
-        let _ = w1.write_all(&buf[..nbytes]).await;
-        let _ = w2.write_all(&buf[..nbytes]).await;
-    }
-
-    let _ = w1.flush().await;
-    let _ = w2.flush().await;
-}
-
 #[instrument(skip(args), fields(param.args = %serde_json::to_string(&args).unwrap_or_else(|_| "<failed to serialize>".to_string()), otel.kind = "server"))]
-async fn start(args: Args) -> i32 {
+fn start(args: Args) -> ExitStatus {
     let args = Args::parse();
     let mut command = build_command(&args);
-    log_tokio_command(&command);
 
     let _ = std::fs::create_dir_all(&args.output_directory);
 
-    let mut child = command.spawn().expect("Could not start job");
+    let output = command
+        .trace_tee(
+            args.output_directory.join(format!("{}.LOG", args.case)),
+            args.output_directory.join(format!("{}.ERR", args.case)),
+        )
+        .expect("Could not start job");
 
-    let stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
+    let status = output.status;
+    let stdout = str::from_utf8(output.stdout.as_slice()).unwrap_or_default();
+    let stderr = str::from_utf8(output.stderr.as_slice()).unwrap_or_default();
+    tracing::info!(status = %status, file = "stdout", stdout);
+    tracing::info!(status = %status, file = "stderr", stderr);
+    tracing::info!(status = %status, "program exited with {status}");
 
-    let stdout_file = File::create(args.output_directory.join(format!("{}.LOG", args.case)))
-        .await
-        .expect("Couldn't create");
-    let stderr_file = File::create(args.output_directory.join(format!("{}.ERR", args.case)))
-        .await
-        .expect("Couldn't create");
-
-    let stdout_task = tokio::task::spawn(tee(stdout, stdout_file, tokio::io::stdout()));
-    let stderr_task = tokio::task::spawn(tee(stderr, stderr_file, tokio::io::stderr()));
-
-    let status = child.wait().await.unwrap();
-    stdout_task.await.unwrap();
-    stderr_task.await.unwrap();
-
-    status.code().unwrap_or_default()
+    status
 }
 
 fn main() {
-    telemetry::run_main(env!("CARGO_BIN_NAME"), async || {
+    let status = telemetry::run_main(env!("CARGO_BIN_NAME"), || {
         let args = Args::parse();
-
-        start(args).await
+        start(args)
     });
+
+    std::process::exit(status.into_raw());
 }

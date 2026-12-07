@@ -1,5 +1,4 @@
-use crate::exit;
-use crate::{config, util};
+use crate::config;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -46,7 +45,11 @@ impl Spec {
         })
     }
 
-    pub fn get_input(&self) -> &Path {
+    pub fn get_input(&self) -> std::io::Result<PathBuf> {
+        fs::canonicalize(&self.input)
+    }
+
+    pub fn get_raw_input(&self) -> &Path {
         self.input.as_path()
     }
 
@@ -101,12 +104,4 @@ fn split_input_into_dir_and_case(input_file: &Path) -> (PathBuf, String) {
             name(input_file.file_stem()),
         )
     }
-}
-
-pub fn get_install_root(version: String) -> PathBuf {
-    let versions_dir = config::karsksal_root().join("versions");
-    let path = versions_dir.join(&version);
-    fs::canonicalize(path).unwrap_or_else(|err| {
-        exit!("Error finding version '{}'\nLooked in '{}'\nUse `{} --print-versions` to see a list of valid versions\n{}", version, versions_dir.display(), util::BIN_NAME.get(), err);
-    })
 }
