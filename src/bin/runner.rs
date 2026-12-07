@@ -45,7 +45,8 @@ fn build_command(args: &Args) -> Command {
     }
 
     if let Some(machinefile) = config::MACHINEFILES.iter().find_map(std::env::var_os) {
-        tracing::info!("machinefile: {machinefile:#?}");
+        let text = std::fs::read_to_string(&machinefile);
+        tracing::info!(path = ?machinefile, "machinefile: {text:#?}");
         command.arg("-machinefile").arg(machinefile);
     } else {
         command.arg("-np").arg(args.num_tasks.to_string());
@@ -63,12 +64,21 @@ fn start(args: Args) -> ExitStatus {
 
     let _ = std::fs::create_dir_all(&args.output_directory);
 
-    command
+    let output = command
         .trace_tee(
             args.output_directory.join(format!("{}.LOG", args.case)),
             args.output_directory.join(format!("{}.ERR", args.case)),
         )
-        .expect("Could not start job")
+        .expect("Could not start job");
+
+    let status = output.status;
+    let stdout = str::from_utf8(output.stdout.as_slice()).unwrap_or_default();
+    let stderr = str::from_utf8(output.stderr.as_slice()).unwrap_or_default();
+    tracing::info!(status = %status, file = "stdout", stdout);
+    tracing::info!(status = %status, file = "stderr", stderr);
+    tracing::info!(status = %status, "program exited with {status}");
+
+    status
 }
 
 fn main() {

@@ -20,7 +20,7 @@ pub trait TraceCommandExt {
         &mut self,
         stdout_path: impl AsRef<Path>,
         stderr_path: impl AsRef<Path>,
-    ) -> io::Result<ExitStatus>;
+    ) -> io::Result<Output>;
 }
 
 impl TraceCommandExt for Command {
@@ -50,7 +50,7 @@ impl TraceCommandExt for Command {
         &mut self,
         stdout_path: impl AsRef<Path>,
         stderr_path: impl AsRef<Path>,
-    ) -> io::Result<ExitStatus> {
+    ) -> io::Result<Output> {
         self.trace().tee(stdout_path, stderr_path).log_err()
     }
 }

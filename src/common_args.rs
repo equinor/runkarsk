@@ -1,4 +1,6 @@
+use crate::ext::LogErrExt;
 use crate::queue_args::QueueArgs;
+use clap::error::ErrorKind;
 use clap::{CommandFactory, FromArgMatches, Parser};
 use serde::Serialize;
 use std::env;
@@ -53,9 +55,18 @@ fn converted_deprecated_args() -> Vec<OsString> {
         .collect()
 }
 
-pub fn parse(bin_name: &'static str) -> CommonArgs {
-    let matches = CommonArgs::command_for_update()
+pub fn parse(bin_name: &'static str) -> Result<CommonArgs, i32> {
+    CommonArgs::command_for_update()
         .bin_name(bin_name)
-        .get_matches_from(converted_deprecated_args());
-    CommonArgs::from_arg_matches(&matches).unwrap_or_else(|err| err.exit())
+        .try_get_matches_from(converted_deprecated_args())
+        .and_then(|matches| CommonArgs::from_arg_matches(&matches))
+        .map_err(|err| {
+            match err.kind() {
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {},
+                _ => tracing::error!(error_kind = %err.kind(), error = %err, "command-line parse error")
+            }
+
+            err.print().log_err_and_ignore();
+            err.exit_code()
+        })
 }

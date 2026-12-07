@@ -4,7 +4,7 @@ use std::{
     io::{Read, Write},
     os::fd::AsFd,
     path::Path,
-    process::{ChildStderr, ChildStdout, Command, ExitStatus, Stdio},
+    process::{ChildStderr, ChildStdout, Command, Output, Stdio},
 };
 
 use nix::{
@@ -70,6 +70,7 @@ struct StreamTee<'a> {
     epoll: &'a Epoll,
     in_stream: ChildStream,
     out_file: File,
+    data: Vec<u8>,
     closed: bool,
 }
 
@@ -84,6 +85,7 @@ impl<'a> StreamTee<'a> {
             epoll,
             in_stream,
             out_file,
+            data: vec![],
             closed: false,
         }
     }
@@ -106,6 +108,7 @@ impl<'a> StreamTee<'a> {
             Ok(count) => {
                 self.in_stream.write_all(&buffer[..count]).unwrap();
                 self.out_file.write_all(&buffer[..count]).unwrap();
+                self.data.extend_from_slice(&buffer[..count]);
             }
             Err(_) => {}
         }
@@ -130,7 +133,7 @@ pub trait TeeCommandExt {
         &mut self,
         stdout_path: impl AsRef<Path>,
         stderr_path: impl AsRef<Path>,
-    ) -> std::io::Result<ExitStatus>;
+    ) -> std::io::Result<Output>;
 }
 
 impl TeeCommandExt for Command {
@@ -138,7 +141,7 @@ impl TeeCommandExt for Command {
         &mut self,
         stdout_path: impl AsRef<Path>,
         stderr_path: impl AsRef<Path>,
-    ) -> std::io::Result<ExitStatus> {
+    ) -> std::io::Result<Output> {
         let mut child = self.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let epoll = Epoll::new(EpollCreateFlags::empty()).map_err(nix_error)?;
 
@@ -186,10 +189,23 @@ impl TeeCommandExt for Command {
             }
         }
 
-        for (_, mut s) in streams.drain() {
+        let mut stdout_output = vec![];
+        let mut stderr_output = vec![];
+        for (i, mut s) in streams.drain() {
             s.close();
+            if i == 0 {
+                stdout_output = s.data;
+            } else {
+                stderr_output = s.data;
+            }
         }
-        child.wait()
+        let status = child.wait()?;
+
+        Ok(Output {
+            status,
+            stdout: stdout_output,
+            stderr: stderr_output,
+        })
     }
 }
 

@@ -215,10 +215,16 @@ fn log_program_environment() {
     let args = std::env::args().collect::<Vec<_>>();
     let envs = std::env::vars().collect::<HashMap<_, _>>();
 
+    let hostname = nix::unistd::gethostname()
+        .ok()
+        .and_then(|s| s.to_str().map(|x| x.to_owned()))
+        .unwrap_or_default();
+
     tracing::info!(
         arg0 = %to_json(&program),
         args = %to_json(&args),
         envs = %to_json(&envs),
+        hostname = %hostname,
         "program environment"
     );
 }

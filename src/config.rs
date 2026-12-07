@@ -1,9 +1,13 @@
 use std::env;
 use std::path::PathBuf;
 
+use crate::ext::LogErrExt;
+
 pub fn karsksal_root() -> PathBuf {
     env::var_os("KARSKSAL_ROOT")
         .or(option_env!("KARSKSAL_ROOT").map(|s| s.into()))
+        .ok_or("environment variable KARSKSAL_ROOT to be set")
+        .log_err()
         .expect("environment variable KARSKSAL_ROOT to be set")
         .into()
 }
